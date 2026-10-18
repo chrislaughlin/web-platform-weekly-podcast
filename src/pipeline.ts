@@ -1,13 +1,12 @@
 import "dotenv/config";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import * as cheerio from "cheerio";
 import OpenAI from "openai";
 import sharp from "sharp";
-import { createBuzzsproutClient } from "./buzzsprout.js";
 import { causeDetails, errorDetails, loggedStage, logger } from "./logger.js";
 import { listRuns, saveRun } from "./store.js";
 import type { Article, GeneratedEpisode, GeneratedEpisodesFile, NewsletterIssue, PodcastScript, Run, RunSource, SourceId } from "./types.js";
@@ -536,11 +535,18 @@ async function applyDotsStyle(image: Buffer): Promise<Buffer> {
 }
 
 async function generateCover(runId: string, folderName: string, script: PodcastScript): Promise<string> {
+  const filePath = path.join(runArtifactDir(folderName), "cover-art", "cover.png");
+  const configuredCoverArtPath = process.env.COVER_ART_PATH?.trim();
+  if (configuredCoverArtPath) {
+    await copyFile(configuredCoverArtPath, filePath);
+    logger.info("cover.saved", { runId, filePath, source: configuredCoverArtPath, style: "provided" });
+    return filePath;
+  }
   if (!openai) throw new Error("OPENAI_API_KEY is required to generate cover art");
   const model = process.env.OPENAI_IMAGE_MODEL ?? "gpt-image-2.5-flare";
   const keywords = extractCoverKeywords(script);
   logger.info("cover.requested", { runId, model, keywords });
-  const basePrompt = `Square podcast cover art inspired by these script keywords: ${keywords}. Stylized architectural illustration, mid-century editorial aesthetic, cinematic golden-hour lighting, semi-realistic digital painting. Evoke interconnected web platforms, software systems, and ideas through an elegant architectural scene. No words, letters, logos, or brand marks.`;
+  const basePrompt = `Square podcast cover art for this episode: ${script.title}. Episode summary: ${script.description}. Main topics: ${(script.mainTopics ?? []).join(", ")}. Supporting keywords: ${keywords}. Choose a distinctive visual metaphor specific to this episode's main stories. Stylized architectural illustration, mid-century editorial aesthetic, cinematic golden-hour lighting, semi-realistic digital painting. Evoke interconnected web platforms, software systems, and ideas through an elegant architectural scene. No words, letters, logos, or brand marks.`;
   const result = await openai.images.generate({
     model,
     prompt: `${basePrompt} Generate the clean base artwork first; a separate post-processing pass will apply the final ASCII Magic-inspired dots treatment, so do not render a dot pattern yourself. Keep broad tonal shapes and architectural silhouettes clear enough to remain legible through that treatment.`,
@@ -549,14 +555,13 @@ async function generateCover(runId: string, folderName: string, script: PodcastS
   });
   const encoded = result.data?.[0]?.b64_json;
   if (!encoded) throw new Error("OpenAI returned no cover image");
-  const filePath = path.join(runArtifactDir(folderName), "cover-art", "cover.png");
   const styled = await applyDotsStyle(Buffer.from(encoded, "base64"));
   await writeFile(filePath, styled);
   logger.info("cover.saved", { runId, filePath, model, style: "dots" });
   return filePath;
 }
 
-export async function executeRun(input: { source: RunSource; requestedUrl?: string; requestedUrls?: string[]; requestedUrlsBySource?: Partial<Record<SourceId, string[]>>; issueNumber?: string; bypass?: boolean; publishToBuzzsprout?: boolean }): Promise<Run> {
+export async function executeRun(input: { source: RunSource; requestedUrl?: string; requestedUrls?: string[]; requestedUrlsBySource?: Partial<Record<SourceId, string[]>>; issueNumber?: string; bypass?: boolean }): Promise<Run> {
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const sources: SourceId[] = input.source === "both" ? ["javascript-weekly", "this-week-in-react"] : [input.source];
@@ -600,15 +605,6 @@ export async function executeRun(input: { source: RunSource; requestedUrl?: stri
     await writeFile(path.join(runArtifactDir(week.folderName), "description.txt"), renderPodcastDescription(script, issues));
     run.audioPath = await loggedStage(id, "audio-generation", () => generateAudio(id, week.folderName, script));
     run.coverPath = await loggedStage(id, "cover-generation", () => generateCover(id, week.folderName, script));
-    if (input.publishToBuzzsprout !== false) {
-      const buzzsprout = await loggedStage(id, "buzzsprout-publish", async () => {
-        const client = await createBuzzsproutClient();
-        return client.publishGeneratedEpisode(runArtifactDir(week.folderName));
-      }, { artifactFolder: runArtifactDir(week.folderName) });
-      logger.info("buzzsprout.published", { runId: id, episodeId: buzzsprout.episodeId, title: buzzsprout.title, skipped: buzzsprout.skipped });
-    } else {
-      logger.info("buzzsprout.skipped", { runId: id, reason: "--skip-upload" });
-    }
     run.status = "completed";
     run.updatedAt = new Date().toISOString();
     await loggedStage(id, "generated-episode-record", () => recordGeneratedEpisode(run, issues, script), { manifestPath: generatedEpisodesPath });

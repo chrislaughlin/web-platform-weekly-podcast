@@ -2,6 +2,101 @@
   "version": 1,
   "episodes": [
     {
+      "id": "38da331e-a0fd-41a1-9875-8f403aa93623",
+      "source": "both",
+      "issueContentHashes": [
+        "34277fff331d16f809ea3843fd407783211fb8911e0e8c32a14c403e9c94f56d",
+        "87f2ee036b23fda48cc3dd5ee8d7978b2637da0f7f2c96b570b72b94f5d6fed2"
+      ],
+      "issueUrls": [
+        "https://javascriptweekly.com/issues/803",
+        "https://thisweekinreact.com/newsletter/298"
+      ],
+      "issueNumbers": [
+        "803",
+        "298"
+      ],
+      "title": "Lightweight apps, persistent browser data, safer builds, and the frameworks question",
+      "artifactFolder": "week-september-22-23-2026",
+      "generatedAt": "2026-09-28T08:53:19.998Z"
+    },
+    {
+      "id": "8c1bdc80-a06b-4b6d-be98-446413703462",
+      "source": "both",
+      "issueContentHashes": [
+        "7c576319965754835e4147567651d15860fbadaa085b5f63cc0db64c7c03fc59",
+        "87f2ee036b23fda48cc3dd5ee8d7978b2637da0f7f2c96b570b72b94f5d6fed2"
+      ],
+      "issueUrls": [
+        "https://javascriptweekly.com/issues/802",
+        "https://thisweekinreact.com/newsletter/298"
+      ],
+      "issueNumbers": [
+        "802",
+        "298"
+      ],
+      "title": "View Transitions, Modern Web Types, Redux Signals, and the Shape of Native in 2026",
+      "artifactFolder": "week-september-15-23-2026",
+      "generatedAt": "2026-09-28T08:47:04.795Z"
+    },
+    {
+      "id": "6d60e0d5-40e3-49c7-b9e3-fad2f41a1af8",
+      "source": "both",
+      "issueContentHashes": [
+        "8548df7fb8fe446e3d9fc268576b3b667012feae41b547a4a64b0c40f08e9224",
+        "832b0ba8536af25217187c58ab94a670616e0d3f15c93b256192641299c5ce2b"
+      ],
+      "issueUrls": [
+        "https://javascriptweekly.com/issues/800",
+        "https://thisweekinreact.com/newsletter/296"
+      ],
+      "issueNumbers": [
+        "800",
+        "296"
+      ],
+      "title": "Rusty Runtimes, Remix Rewired, and Tools That Make React Faster",
+      "artifactFolder": "week-september-1-9-2026",
+      "generatedAt": "2026-09-28T08:39:17.230Z"
+    },
+    {
+      "id": "3666db70-4305-4fe7-bf80-142aad455369",
+      "source": "both",
+      "issueContentHashes": [
+        "69fa0707e364badfed4cdf48c02c28766273e82034b5232018072af041c6c979",
+        "f454de333b50be773e7ce1f3fb3c72f498890b45e797807a4c40d074ecaa4199"
+      ],
+      "issueUrls": [
+        "https://javascriptweekly.com/issues/799",
+        "https://thisweekinreact.com/newsletter/295"
+      ],
+      "issueNumbers": [
+        "799",
+        "295"
+      ],
+      "title": "Rusty Runtimes, React RCs, and StyleX Momentum",
+      "artifactFolder": "week-august-25-2026-september-2-2026",
+      "generatedAt": "2026-09-28T08:32:58.115Z"
+    },
+    {
+      "id": "32c7fa05-2e33-42a5-ac33-37e855f0be9c",
+      "source": "both",
+      "issueContentHashes": [
+        "b5ff413ce214904899e8f235001e4e1f3a539c2e297cfdb454409df4ce4b6c6d",
+        "887de0b3a5589aa91a4dc70ef02762cf4eebb5b58c9f30de00bcd89b28f1e3ee"
+      ],
+      "issueUrls": [
+        "https://javascriptweekly.com/issues/798",
+        "https://thisweekinreact.com/newsletter/294"
+      ],
+      "issueNumbers": [
+        "798",
+        "294"
+      ],
+      "title": "Agents, Tables, and Lightning Navigations: JS & React Weekly",
+      "artifactFolder": "week-august-11-19-2026",
+      "generatedAt": "2026-09-28T08:22:05.411Z"
+    },
+    {
       "id": "ba7dfa22-7838-4778-b4ba-bed8d68b9fc8",
       "source": "both",
       "issueContentHashes": [

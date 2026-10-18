@@ -17,6 +17,7 @@ The pipeline:
 - Generates an original 15-minute-plus podcast script with OpenAI. When both feeds are supplied, overlapping stories are grouped before generation so they are discussed once while retaining every covered source link.
 - Generates measured MP3 narration with ElevenLabs, sentence line breaks, configurable voice speed, and short gaps between generated audio chunks.
 - Generates square cover art with OpenAI using keywords extracted from the finished script.
+- Generates custom episode artwork by default, using the episode title, summary, topics, and script keywords. Set `COVER_ART_PATH` explicitly only to reuse supplied artwork; an invalid path fails the run.
 - Saves a tidy, inspectable week-named folder under `data/artifacts/`: `script/`, `sources/`, `audio/`, `cover-art/`, `podcast-title.txt`, and `description.txt` (one episode line followed by the covered article links).
 - Records completed generations in the committed `generated-episodes.json` manifest and checks issue content hashes against it before spending time on another generation.
 - Supports bypass runs with `bypass: true` or the CLI `--bypass` flag when you want to rerun the same ingredients.
@@ -44,8 +45,6 @@ Required keys:
 - `ELEVENLABS_CHUNK_GAP_SECONDS`: optional silence inserted between generated audio chunks; defaults to `0.45`.
 - `FFMPEG_PATH`: optional FFmpeg executable path; defaults to `ffmpeg`. Audio is generated in chunks and joined locally to keep voice delivery consistent across longer episodes.
 - `MIN_SCRIPT_WORDS`: optional minimum spoken-word count; defaults to `2250`, which targets at least 15 minutes at a measured speaking pace.
-- `BUZZ_SPROUT_API_KEY`: required for the default post-generation upload and publish step.
-- `BUZZSPROUT_PODCAST_ID`: optional when the Buzzsprout account has exactly one podcast; required when it has more than one.
 
 Optional settings are documented in `.env.example`.
 
@@ -57,11 +56,14 @@ npm run run -- --source this-week-in-react --url https://thisweekinreact.com/new
 npm run run -- --source both
 ```
 
-Runs publish the generated episode to Buzzsprout by default. Use `--skip-upload` when you want to generate and review local artifacts without publishing:
+Runs finish after saving the local episode files. Upload them manually in Spotify for Creators (or another podcast host):
 
-```bash
-npm run run -- --source both --skip-upload
-```
+- Audio: `audio/audio.mp3`
+- Episode artwork: `cover-art/cover.png`
+- Title: `podcast-title.txt`
+- Show notes and covered article links: `description.txt`
+
+These files are saved together under `data/artifacts/<week>/`. No podcast-host credentials are required, and generation does not upload or publish anything.
 
 For `--source both`, repeated `--url` values are assigned in feed order: the first to JavaScript Weekly and the second to This Week in React. Omit them to use the latest issue from each feed.
 
@@ -100,15 +102,4 @@ The app is intentionally file-backed, so it can run in a single container. The i
 
 ## Where the beat stops
 
-This MVP stops at local audio, cover art, script, and source metadata. Publishing belongs behind a podcast-host/RSS adapter and a manual review step. For now: make the episode, give it a listen, then decide where it should go.
-
-## Upload the September 2026 episodes to Buzzsprout
-
-The one-off uploader reads `BUZZ_SPROUT_API_KEY` from `.env` and publishes the five target folders. It uses `podcast-title.txt` for the title, the first line of `description.txt` for the description, and `cover-art/cover.png` as episode artwork. It discovers the podcast ID when the API token belongs to one podcast; set `BUZZSPROUT_PODCAST_ID` in `.env` if the account has more than one.
-
-It skips an episode when its title already exists, so it is safe to rerun after an interrupted upload:
-
-```bash
-npm run upload:buzzsprout -- --dry-run
-npm run upload:buzzsprout
-```
+The pipeline finishes with local audio, custom episode artwork, script, and source metadata. Review the episode, then upload the saved files to your podcast host manually.

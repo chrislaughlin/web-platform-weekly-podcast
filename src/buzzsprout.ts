@@ -107,16 +107,15 @@ export async function readGeneratedEpisode(weekOrFolder: string): Promise<Genera
 }
 
 export class BuzzsproutClient {
-  private existingTitles: Map<string, Episode> | undefined;
+  private existingEpisodes: Episode[] | undefined;
 
   public constructor(private readonly token: string, private readonly podcastId: string) {}
 
-  private async getExistingEpisodes(): Promise<Map<string, Episode>> {
-    if (!this.existingTitles) {
-      const episodes = await jsonRequest<Episode[]>(this.token, `${API_ORIGIN}/api/${this.podcastId}/episodes`);
-      this.existingTitles = new Map(episodes.map((episode) => [episode.title.trim(), episode]));
+  public async listEpisodes(): Promise<ReadonlyArray<Episode>> {
+    if (!this.existingEpisodes) {
+      this.existingEpisodes = await jsonRequest<Episode[]>(this.token, `${API_ORIGIN}/api/${this.podcastId}/episodes`);
     }
-    return this.existingTitles;
+    return this.existingEpisodes;
   }
 
   private async createEpisode(title: string, description: string): Promise<Episode> {
@@ -147,6 +146,12 @@ export class BuzzsproutClient {
     await request(this.token, `${API_ORIGIN}/api/${this.podcastId}/episodes/${episodeId}`, { method: "PATCH", body: form });
   }
 
+  private async updateEpisode(episodeId: number, title: string, description: string): Promise<void> {
+    await jsonRequest<Episode>(this.token, `${API_ORIGIN}/api/${this.podcastId}/episodes/${episodeId}`, {
+      method: "PATCH", body: JSON.stringify({ title, description })
+    });
+  }
+
   private async publishEpisode(episodeId: number): Promise<void> {
     await jsonRequest<Episode>(this.token, `${API_ORIGIN}/api/${this.podcastId}/episodes/${episodeId}`, {
       method: "PATCH", body: JSON.stringify({ private: false })
@@ -155,7 +160,7 @@ export class BuzzsproutClient {
 
   public async publishGeneratedEpisode(weekOrFolder: string): Promise<BuzzsproutPublishResult> {
     const episode = await readGeneratedEpisode(weekOrFolder);
-    const existing = (await this.getExistingEpisodes()).get(episode.title);
+    const existing = (await this.listEpisodes()).find((candidate) => candidate.title.trim() === episode.title);
     if (existing) {
       await this.publishEpisode(existing.id);
       return { episodeId: existing.id, title: episode.title, week: episode.week, skipped: true };
@@ -165,8 +170,20 @@ export class BuzzsproutClient {
     await this.uploadAudio(created.id, episode.audioPath);
     await this.uploadArtwork(created.id, episode.artworkPath);
     await this.publishEpisode(created.id);
-    (await this.getExistingEpisodes()).set(episode.title, created);
+    (this.existingEpisodes ??= []).push(created);
     return { episodeId: created.id, title: episode.title, week: episode.week, skipped: false };
+  }
+
+  public async replaceGeneratedEpisode(weekOrFolder: string, episodeId: number): Promise<BuzzsproutPublishResult> {
+    const episode = await readGeneratedEpisode(weekOrFolder);
+    const existing = (await this.listEpisodes()).find((candidate) => candidate.id === episodeId);
+    if (!existing) throw new Error(`Buzzsprout episode ${episodeId} was not found`);
+    await this.uploadAudio(existing.id, episode.audioPath);
+    await this.uploadArtwork(existing.id, episode.artworkPath);
+    await this.updateEpisode(existing.id, episode.title, episode.description);
+    await this.publishEpisode(existing.id);
+    existing.title = episode.title;
+    return { episodeId: existing.id, title: episode.title, week: episode.week, skipped: false };
   }
 }
 

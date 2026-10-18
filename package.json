@@ -9,6 +9,7 @@
     "start": "node dist/server.js",
     "run": "tsx src/cli.ts",
     "upload:buzzsprout": "tsx scripts/upload-buzzsprout.ts",
+    "regenerate:replace": "tsx scripts/regenerate-and-replace.ts",
     "check": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
