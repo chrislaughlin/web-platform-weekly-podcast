@@ -14,9 +14,9 @@ The pipeline:
 
 - Fetches one or more specific issue URLs, a JavaScript Weekly issue number, or the latest archive page.
 - Extracts and fingerprints article links so repeat runs can be spotted.
-- Generates an original 15-minute-plus podcast script with OpenAI. When both feeds are supplied, overlapping stories are grouped before generation so they are discussed once while retaining every covered source link.
-- Generates measured MP3 narration with ElevenLabs, sentence line breaks, configurable voice speed, and short gaps between generated audio chunks.
-- Generates square cover art with OpenAI using keywords extracted from the finished script.
+- Generates an original 15-minute-plus podcast script through OpenRouter. When both feeds are supplied, overlapping stories are grouped before generation so they are discussed once while retaining every covered source link.
+- Renders the intro and one spoken section per story, skipping repeated sentences and leaving show-note fields out of the audio. OpenRouter generates the narration and FFmpeg assembles the final MP3.
+- Generates square cover art through OpenRouter using keywords extracted from the finished script.
 - Generates custom episode artwork by default, using the episode title, summary, topics, and script keywords. Set `COVER_ART_PATH` explicitly only to reuse supplied artwork; an invalid path fails the run.
 - Saves a tidy, inspectable week-named folder under `data/artifacts/`: `script/`, `sources/`, `audio/`, `cover-art/`, `podcast-title.txt`, and `description.txt` (one episode line followed by the covered article links).
 - Records completed generations in the committed `generated-episodes.json` manifest and checks issue content hashes against it before spending time on another generation.
@@ -29,22 +29,20 @@ No mystery meat, no external database, no giant platform to wrestle: just articl
 ```bash
 npm install
 cp .env.example .env
-# Add the keys described below to .env
+# Set OPENROUTER_API_KEY if needed and remove unused lines to keep the defaults.
 npm run dev
 ```
 
 Open http://localhost:3000.
 
-Required keys:
+For scripts, narration, and cover art, the app reads the OpenRouter key from the sibling `book-to-podcast/.env` by default. It accepts both `OPENROUTER_API_KEY` and the books project's `OPEN_ROUTER_API_KEY` spelling. Set either key in the environment to override the file, or use `OPENROUTER_ENV_FILE` to point at another copy of the shared file. For Docker, supply the key in the service environment or mount the shared file and set `OPENROUTER_ENV_FILE` to its container path.
 
-- `OPENAI_API_KEY`: script and cover-art generation.
-- `ELEVENLABS_API_KEY`: narration generation.
-- `ELEVENLABS_VOICE_ID`: the ElevenLabs voice to use.
-- `ELEVENLABS_MODEL`: optional voice model; defaults to `eleven_multilingual_v2`. Scripts over that model's 10,000-character limit automatically fall back to `eleven_flash_v2_5` unless you explicitly set a different model.
-- `ELEVENLABS_SPEED`: optional measured delivery speed from `0.7` to `1.1`; defaults to `1.0`.
-- `ELEVENLABS_CHUNK_GAP_SECONDS`: optional silence inserted between generated audio chunks; defaults to `0.45`.
-- `FFMPEG_PATH`: optional FFmpeg executable path; defaults to `ffmpeg`. Audio is generated in chunks and joined locally to keep voice delivery consistent across longer episodes.
-- `MIN_SCRIPT_WORDS`: optional minimum spoken-word count; defaults to `2250`, which targets at least 15 minutes at a measured speaking pace.
+- `OPENROUTER_TEXT_MODEL` defaults to `openai/gpt-5`. Model overrides must support JSON mode.
+- `OPENROUTER_IMAGE_MODEL` defaults to `openai/gpt-image-2.5-flare`. Model overrides must support the dedicated OpenRouter Images API. Set `COVER_ART_PATH` to reuse existing artwork.
+- `OPENROUTER_TTS_MODEL` and `OPENROUTER_TTS_VOICE` default to Gemini 3.8 Flash TTS and Zephyr. When changing models, choose a compatible voice. Gemini uses WAV input to FFmpeg. Other model overrides must support MP3 output from OpenRouter.
+- `OPENROUTER_TTS_CHUNK_GAP_SECONDS` defaults to 0.2 seconds of silence between synthesized chunks.
+- `FFMPEG_PATH` defaults to `ffmpeg`.
+- `MIN_SCRIPT_WORDS` defaults to 2,250 spoken words, which is about 15 minutes at 150 words per minute.
 
 Optional settings are documented in `.env.example`.
 
@@ -77,12 +75,7 @@ npm run run -- \
   --bypass
 ```
 
-OpenAI transport settings:
-
-- `OPENAI_TIMEOUT_MS` defaults to `120000` (two minutes).
-- `OPENAI_MAX_RETRIES` defaults to `1`.
-
-If a script run fails with an OpenAI connection error, inspect the `script.openai.failed` log event. It reports whether the failure was a timeout, DNS/TLS/transport error, or an API response error without printing the API key.
+Script requests use `OPENROUTER_TEXT_TIMEOUT_MS` and `OPENROUTER_TEXT_MAX_RETRIES`, which default to 120,000 milliseconds and one retry. Check `script.openrouter.failed` for connection and API errors.
 
 `generated-episodes.json` is updated after a complete episode has finished. Commit and push that manifest update with the generated episode if future runs should be prevented on other machines too. Use `--bypass` only when intentionally regenerating the same issue.
 

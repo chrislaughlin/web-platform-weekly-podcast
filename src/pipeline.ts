@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { parse as parseEnv } from "dotenv";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -14,11 +15,7 @@ import type { Article, GeneratedEpisode, GeneratedEpisodesFile, NewsletterIssue,
 const artifactDir = path.resolve(process.env.DATA_DIR ?? "./data", "artifacts");
 const generatedEpisodesPath = path.resolve(process.env.GENERATED_EPISODES_PATH ?? "./generated-episodes.json");
 const execFileAsync = promisify(execFile);
-const openai = process.env.OPENAI_API_KEY ? new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-  timeout: Number(process.env.OPENAI_TIMEOUT_MS ?? 120000),
-  maxRetries: Number(process.env.OPENAI_MAX_RETRIES ?? 1)
-}) : undefined;
+const openRouterBaseUrl = "https://openrouter.ai/api/v1";
 
 const defaults: Record<SourceId, string> = {
   "javascript-weekly": "https://javascriptweekly.com/",
@@ -27,6 +24,7 @@ const defaults: Record<SourceId, string> = {
 
 const storyStopWords = new Set("a an and are as at by for from in into is it of on or the their this to with".split(" "));
 const configuredMinimumScriptWords = Number(process.env.MIN_SCRIPT_WORDS ?? 2250);
+const maximumIntroWords = 120;
 const minimumScriptWords = Number.isFinite(configuredMinimumScriptWords) && configuredMinimumScriptWords > 0
   ? Math.round(configuredMinimumScriptWords)
   : 2250;
@@ -219,80 +217,64 @@ function extractJson(text: string): string {
 }
 
 export function renderPodcastNarration(script: PodcastScript): string {
-  const opening = script.narration.trim();
-  const segments = script.segments
-    .map(renderSegmentNarration)
-    .filter(Boolean)
-    .join("\n\n");
-  return [opening, segments].filter(Boolean).join("\n\n");
+  return spokenSections(script).join("\n\n");
 }
 
-function renderSegmentNarration(segment: PodcastScript["segments"][number]): string {
-  return [
-    segment.title.trim(),
-    segment.description.trim(),
-    segment.whyItMatters.trim() ? `Why it matters: ${segment.whyItMatters.trim()}` : "",
-    segment.followUps.trim() ? `Follow-ups: ${segment.followUps.trim()}` : "",
-    segment.narration.trim()
-  ].filter(Boolean).join("\n\n");
+function spokenSections(script: PodcastScript): string[] {
+  const seen = new Set<string>();
+  return [script.narration, ...script.segments.map((segment) => segment.narration)]
+    .flatMap((section) => section.trim().split(/\r?\n(?:[ \t]*\r?\n)+/))
+    .map((paragraph) => paragraph.split(/(?<=[.!?])\s+(?=[“"A-Z0-9])/u)
+      .filter((sentence) => {
+        const key = clean(sentence.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " "));
+        if (wordCount(key) < 8) return true;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }).join(" "))
+    .filter(Boolean);
 }
 
-function spokenWordCount(script: PodcastScript): number {
-  return renderPodcastNarration(script).match(/\b[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)?\b/gu)?.length ?? 0;
+function wordCount(text: string): number {
+  return text.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)?/gu)?.length ?? 0;
 }
 
-function hasSpokenClosing(scriptNarration: string, finalNarration: string): boolean {
-  return /(thanks for listening|thank you for listening|until next time|signing off|goodbye|we(?:'|’)ll be back|we will be back|that(?:'|’)s all for this episode)/i.test(`${scriptNarration} ${finalNarration}`.slice(-1200));
-}
-
-function appendPodcastClosing(narration: string, mainTopics: string[] | undefined, segments: PodcastScript["segments"]): string {
-  const topics = (mainTopics?.length ? mainTopics : segments.slice(0, 3).map((segment) => segment.title)).slice(0, 3);
-  const topicSummary = topics.length === 1
-    ? topics[0]
-    : topics.length === 2
-      ? `${topics[0]} and ${topics[1]}`
-      : `${topics.slice(0, -1).join(", ")}, and ${topics.at(-1) ?? "the week’s strongest stories"}`;
-  const closing = `To wrap up, we covered ${topicSummary}. Thanks for listening to Web Platform Weekly. Until next time, keep building, keep testing, and keep the web moving forward.`;
-  return [narration.trim(), closing].filter(Boolean).join("\n\n");
+function hasSpokenClosing(narration: string): boolean {
+  return /(thanks for listening|thank you for listening|until next time|signing off|goodbye|we(?:'|’)ll be back|we will be back|that(?:'|’)s all for this episode)/i.test(narration.slice(-300));
 }
 
 function normalizeScript(value: PodcastScript, storyGroups: StoryGroup[]): PodcastScript {
   const rawSegments = Array.isArray(value.segments) ? value.segments : [];
   const seenGroups = new Set<string>();
-  const seenTitles: string[] = [];
-  const segments = rawSegments.map((segment) => {
+  const segments = rawSegments.flatMap((segment) => {
     const title = clean(String(segment.title ?? ""));
-    const sourceUrls = [...new Set([
-      ...(Array.isArray(segment.sourceUrls) ? segment.sourceUrls : []),
-      ...(segment.sourceUrl ? [String(segment.sourceUrl)] : [])
-    ].map(String).filter(Boolean))];
-    const matchingGroup = storyGroups.find((group) =>
-      (segment.storyId && group.id === segment.storyId) ||
-      sourceUrls.some((url) => group.urls.some((groupUrl) => canonicalUrl(groupUrl) === canonicalUrl(url))) ||
-      storyTitleSimilarity(title, group.title) >= 0.75
-    );
-    const storyId = matchingGroup?.id ?? segment.storyId;
-    const duplicate = storyId ? seenGroups.has(storyId) : seenTitles.some((seenTitle) => storyTitleSimilarity(seenTitle, title) >= 0.75);
-    if (duplicate) return undefined;
-    if (storyId) seenGroups.add(storyId);
-    seenTitles.push(title);
-    const resolvedUrls = matchingGroup?.urls ?? sourceUrls;
-    return {
-      storyId,
+    const narration = String(segment.narration ?? "").trim();
+    const sourceUrls = [
+      segment.sourceUrl,
+      ...(Array.isArray(segment.sourceUrls) ? segment.sourceUrls : [])
+    ].filter(Boolean);
+    const matchingGroup = storyGroups.find((group) => sourceUrls.some((url) =>
+      group.urls.some((groupUrl) => canonicalUrl(groupUrl) === canonicalUrl(url))
+    )) ?? storyGroups.find((group) => group.id === segment.storyId)
+      ?? storyGroups.find((group) => storyTitleSimilarity(title, group.title) >= 0.75);
+    if (!matchingGroup || !title || !narration || seenGroups.has(matchingGroup.id)) return [];
+    seenGroups.add(matchingGroup.id);
+    return [{
+      storyId: matchingGroup.id,
       title,
-      sourceUrl: resolvedUrls[0] ?? "",
-      sourceUrls: resolvedUrls,
+      sourceUrl: matchingGroup.urls[0],
+      sourceUrls: matchingGroup.urls,
       description: clean(String(segment.description ?? "")),
       whyItMatters: clean(String(segment.whyItMatters ?? "")),
       followUps: clean(String(segment.followUps ?? "")),
-      narration: clean(String(segment.narration ?? ""))
-    };
-  }).filter((segment): segment is NonNullable<typeof segment> => Boolean(segment?.title && segment.sourceUrl && segment.narration));
+      narration
+    }];
+  });
   const narration = String(value.narration ?? "").trim();
   const mainTopics = Array.isArray(value.mainTopics) ? value.mainTopics.map((topic) => clean(String(topic))).filter(Boolean) : undefined;
-  if (segments.length && !hasSpokenClosing(narration, segments.at(-1)?.narration ?? "")) {
-    const finalSegment = segments.at(-1);
-    if (finalSegment) finalSegment.narration = appendPodcastClosing(finalSegment.narration, mainTopics, segments);
+  const finalSegment = segments.at(-1);
+  if (finalSegment && !hasSpokenClosing(finalSegment.narration)) {
+    finalSegment.narration += "\n\nThanks for listening to Web Platform Weekly. See you next week.";
   }
   return {
     title: clean(String(value.title ?? "")),
@@ -327,7 +309,10 @@ function splitText(text: string, maxCharacters: number): string[] {
       if (current) chunks.push(current), current = "";
       let remaining = paragraph;
       while (remaining.length > maxCharacters) {
-        const boundary = remaining.lastIndexOf(" ", maxCharacters);
+        const sentenceEnd = [...remaining.slice(0, maxCharacters + 1).matchAll(/[.!?](?=\s)/g)].at(-1)?.index;
+        const boundary = sentenceEnd !== undefined && sentenceEnd >= maxCharacters * 0.6
+          ? sentenceEnd + 1
+          : remaining.lastIndexOf(" ", maxCharacters);
         const cut = boundary > Math.floor(maxCharacters * 0.6) ? boundary : maxCharacters;
         chunks.push(remaining.slice(0, cut).trim());
         remaining = remaining.slice(cut).trim();
@@ -348,118 +333,148 @@ function splitText(text: string, maxCharacters: number): string[] {
 }
 
 export function speechChunks(script: PodcastScript, maxCharacters: number): string[] {
-  const addSentencePauses = (text: string): string => text.replace(/([.!?])\s+(?=[A-Z0-9])/g, "$1\n");
-  return [script.narration, ...script.segments.map(renderSegmentNarration)]
-    .map(addSentencePauses)
-    .flatMap((text) => splitText(text, maxCharacters));
+  return splitText(renderPodcastNarration(script), maxCharacters);
 }
 
 async function generateScript(issues: NewsletterIssue[]): Promise<PodcastScript> {
-  if (!openai) throw new Error("OPENAI_API_KEY is required to generate a script");
-  const model = process.env.OPENAI_TEXT_MODEL ?? "gpt-5";
+  const openRouter = new OpenAI({
+    baseURL: openRouterBaseUrl,
+    apiKey: await openRouterApiKey(),
+    timeout: Number(process.env.OPENROUTER_TEXT_TIMEOUT_MS ?? 120000),
+    maxRetries: Number(process.env.OPENROUTER_TEXT_MAX_RETRIES ?? 1)
+  });
+  const model = process.env.OPENROUTER_TEXT_MODEL?.trim() || "openai/gpt-5";
   const storyGroups = groupStories(issues);
   logger.info("script.requested", { model, issueCount: issues.length, articleCount: issues.reduce((total, issue) => total + issue.articles.length, 0), distinctStoryCount: storyGroups.length, duplicateStoryCount: issues.reduce((total, issue) => total + issue.articles.length, 0) - storyGroups.length, minimumScriptWords });
   const input = `You are the editor and host of a thoughtful weekly podcast for JavaScript and React developers.
-Create one original, flowing episode that is at least 15 minutes long when spoken at a measured pace. Aim for 2,400-2,800 spoken words and never return fewer than ${minimumScriptWords} spoken words. Cover 8-12 of the strongest distinct story groups below with enough context and analysis to make the episode useful, not padded. Use short sentences and put each sentence on its own line inside narration so the voice has natural pauses.
+Write one solo-host episode. Aim for 2,400–2,800 spoken words and at least ${minimumScriptWords} across the intro and segment narration. Aim for 8–12 of the strongest distinct stories when enough are available.
 
-The episode flow is mandatory:
-1. The opening narration must be an inviting intro that explicitly lists the main topics listeners will hear.
-2. Every segment must state the post's title, describe what it is about, explain why it is valuable to developers, and give concrete follow-ups or what to watch next. Use natural transitions between sections.
-3. End the final segment or narration with a light summary and an actual sign-off. The final sentence must contain the recap and farewell. Do not end with a promise such as "we'll summarize next" or "then a quick summary" without immediately delivering that summary and sign-off.
+- The top-level narration is an intro only, at most ${maximumIntroWords} words. Open with a concrete hook and preview two or three themes. Save every story explanation for its segment.
+- Only the narration fields are spoken. In each segment, name the project or article naturally, explain what changed, and give a concrete example, trade-off, or next step where it adds value. Write like a developer talking to another developer. Use contractions, vary sentence lengths, and write in paragraphs with natural punctuation. Avoid numbered segments, read-out headlines, recurring labels, URLs, filler, and forced transitions.
+- Give each release, announcement, or incident one segment, even when several story groups cover it from different angles. If a follow-up has enough independent material to include, focus on what it adds and skip the background already explained. Mention shared newsletter coverage only if it adds value.
+- End the final segment with one brief takeaway or sign-off. Avoid a second rundown of all the stories.
+- Use the supplied groups as source material. Do not invent facts or copy newsletter prose.
 
-The input has already been grouped for duplicate detection. A story group with occurrences greater than one was covered by more than one newsletter. Mention that cross-newsletter signal once when useful, but create only one segment for that group. Never create two segments for the same group or repeat the same story under a different title. Do not treat each newsletter as a separate episode. Do not invent facts or copy newsletter prose. Preserve the supplied source URLs in sourceUrls.
-
-Return JSON only with keys title, description, mainTopics, narration, segments. description must be a one-sentence episode description. mainTopics must be a concise array of the topics named in the intro. Each segment must have storyId, title, sourceUrl, sourceUrls, description, whyItMatters, followUps, narration. sourceUrl must be the first URL in sourceUrls. The segment narration should be natural spoken detail that complements the three structured fields rather than repeating them verbatim.
+Return JSON only with keys title, description, mainTopics, narration, segments. The episode description is one sentence. mainTopics lists the themes named in the intro. Each segment has storyId, title, sourceUrl, sourceUrls, description, whyItMatters, followUps, narration. Use a supplied group ID and its source URLs. The title and structured fields are show-note metadata.
 
 Story groups: ${JSON.stringify(storyGroups)}`;
 
   const requestScript = async (requestInput: string): Promise<PodcastScript> => {
     let response;
     try {
-      response = await openai.responses.create({ model, input: requestInput });
+      response = await openRouter.chat.completions.create({
+        model,
+        messages: [{ role: "user", content: requestInput }],
+        response_format: { type: "json_object" }
+      });
     } catch (error) {
-      logger.error("script.openai.failed", { model, ...errorDetails(error), ...causeDetails(error) });
+      logger.error("script.openrouter.failed", { model, ...errorDetails(error), ...causeDetails(error) });
       if (error instanceof OpenAI.APIConnectionError) {
         const cause = error.cause instanceof Error ? `: ${error.cause.message}` : "";
-        throw new Error(`OpenAI connection failed${cause}. Check network, proxy, TLS, or firewall settings.`);
+        throw new Error(`OpenRouter script connection failed${cause}. Check network, proxy, TLS, or firewall settings.`);
       }
       if (error instanceof OpenAI.APIError) {
-        throw new Error(`OpenAI API failed (${error.status ?? "unknown status"}): ${error.message}`);
+        throw new Error(`OpenRouter script API failed (${error.status ?? "unknown status"}): ${error.message}`);
       }
       throw error;
     }
-    return normalizeScript(JSON.parse(extractJson(response.output_text)) as PodcastScript, storyGroups);
+    const choice = response.choices?.[0];
+    if (choice?.finish_reason === "length") throw new Error("OpenRouter truncated the podcast script.");
+    const content = choice?.message?.content?.trim();
+    if (!content) throw new Error("OpenRouter returned no podcast script.");
+    return normalizeScript(JSON.parse(extractJson(content)) as PodcastScript, storyGroups);
+  };
+
+  const issuesWithDraft = (script: PodcastScript): string[] => {
+    const problems: string[] = [];
+    const introWords = wordCount(script.narration);
+    const spokenWords = wordCount(renderPodcastNarration(script));
+    if (!introWords || introWords > maximumIntroWords) problems.push(`The intro has ${introWords} words. Write an intro of 1–${maximumIntroWords} words covering only the hook and preview.`);
+    if (!script.segments.length) problems.push("Include at least one segment that matches a supplied story group.");
+    if (spokenWords < minimumScriptWords) problems.push(`The spoken script has ${spokenWords} words after duplicate removal. Reach at least ${minimumScriptWords} through concrete examples and analysis in the segments.`);
+    return problems;
   };
 
   let script = await requestScript(input);
-  let wordCount = spokenWordCount(script);
-  if (wordCount < minimumScriptWords) {
-    logger.warn("script.too-short", { model, wordCount, minimumScriptWords });
-    script = await requestScript(`${input}\n\nThe previous draft was only ${wordCount} spoken words after duplicate removal. Expand the section explanations, developer value, examples, and follow-ups while keeping the exact one-segment-per-story-group rule. Return a complete replacement JSON document, not an outline.`);
-    wordCount = spokenWordCount(script);
+  let problems = issuesWithDraft(script);
+  if (problems.length) {
+    logger.warn("script.revising", { model, problems });
+    script = await requestScript(`${input}\n\nFix these problems in a complete replacement draft: ${problems.join(" ")}`);
+    problems = issuesWithDraft(script);
   }
-  if (wordCount < minimumScriptWords) throw new Error(`Generated script is too short (${wordCount} spoken words; minimum is ${minimumScriptWords}). Try again or lower MIN_SCRIPT_WORDS intentionally.`);
-  logger.info("script.generated", { model, title: script.title, segmentCount: script.segments.length, wordCount, openingCharacters: script.narration.length, renderedNarrationCharacters: renderPodcastNarration(script).length });
+  if (problems.length) throw new Error(`Generated script failed validation. ${problems.join(" ")}`);
+  logger.info("script.generated", { model, title: script.title, segmentCount: script.segments.length, wordCount: wordCount(renderPodcastNarration(script)), openingCharacters: script.narration.length, renderedNarrationCharacters: renderPodcastNarration(script).length });
   return script;
 }
 
-async function generateAudio(runId: string, folderName: string, script: PodcastScript): Promise<string> {
-  const apiKey = process.env.ELEVENLABS_API_KEY;
-  const voiceId = process.env.ELEVENLABS_VOICE_ID;
-  if (!apiKey || !voiceId) throw new Error("ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID are required to generate audio");
-  const configuredModel = process.env.ELEVENLABS_MODEL;
-  const model = configuredModel ?? "eleven_multilingual_v2";
-  const modelLimit = speechModelLimits[model] ?? 10000;
-  const maxChunkCharacters = Math.max(1000, modelLimit - 500);
-  const configuredSpeed = Number(process.env.ELEVENLABS_SPEED ?? "1.0");
-  const speed = Number.isFinite(configuredSpeed) ? Math.min(1.1, Math.max(0.7, configuredSpeed)) : 1.0;
-  const configuredGap = Number(process.env.ELEVENLABS_CHUNK_GAP_SECONDS ?? "0.45");
-  const chunkGapSeconds = Number.isFinite(configuredGap) ? Math.min(2, Math.max(0, configuredGap)) : 0.45;
+async function openRouterApiKey(): Promise<string> {
+  const key = process.env.OPENROUTER_API_KEY?.trim() || process.env.OPEN_ROUTER_API_KEY?.trim();
+  if (key) return key;
+
+  const sharedFile = process.env.OPENROUTER_ENV_FILE || "../book-to-podcast/.env";
+  try {
+    const shared = parseEnv(await readFile(sharedFile));
+    const sharedKey = shared.OPENROUTER_API_KEY?.trim() || shared.OPEN_ROUTER_API_KEY?.trim();
+    if (sharedKey) return sharedKey;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  throw new Error("Set OPENROUTER_API_KEY or point OPENROUTER_ENV_FILE to the book-to-podcast .env file.");
+}
+
+export async function generateAudio(runId: string, folderName: string, script: PodcastScript): Promise<string> {
+  const apiKey = await openRouterApiKey();
+  const model = process.env.OPENROUTER_TTS_MODEL || "google/gemini-3.8-flash-tts";
+  const voice = process.env.OPENROUTER_TTS_VOICE || "Zephyr";
+  const isGemini = model.startsWith("google/gemini-");
+  const responseFormat = isGemini ? "wav" : "mp3";
+  const maxChunkCharacters = 1800;
+  const configuredGap = Number(process.env.OPENROUTER_TTS_CHUNK_GAP_SECONDS ?? "0.2");
+  const chunkGapSeconds = Number.isFinite(configuredGap) ? Math.min(2, Math.max(0, configuredGap)) : 0.2;
   const chunks = speechChunks(script, maxChunkCharacters);
+  if (!chunks.length) throw new Error("The script has no spoken narration.");
+
   const temporaryDir = await mkdtemp(path.join(process.env.TMPDIR ?? "/tmp", "web-platform-weekly-audio-"));
+  const ffmpegPath = process.env.FFMPEG_PATH ?? "ffmpeg";
   const chunkPaths: string[] = [];
-  logger.info("audio.requested", { runId, provider: "elevenlabs", model, speed, chunkGapSeconds, voiceConfigured: Boolean(voiceId), narrationCharacters: renderPodcastNarration(script).length, segmentCount: script.segments.length, chunkCount: chunks.length, maxChunkCharacters });
+  logger.info("audio.requested", { runId, provider: "openrouter", model, voice, chunkCount: chunks.length, chunkGapSeconds });
   try {
     for (const [index, text] of chunks.entries()) {
-      const previousText = chunks[index - 1]?.slice(-500);
-      const nextText = chunks[index + 1]?.slice(0, 500);
-      logger.info("audio.chunk.requested", { runId, chunkIndex: index, chunkCount: chunks.length, model, characters: text.length });
-      const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=mp3_44100_128`, {
+      const response = await fetch(`${openRouterBaseUrl}/audio/speech`, {
         method: "POST",
-        headers: { "xi-api-key": apiKey, "content-type": "application/json" },
+        headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+        signal: AbortSignal.timeout(180_000),
         body: JSON.stringify({
-          text,
-          model_id: model,
-          previous_text: previousText,
-          next_text: nextText,
-          voice_settings: { speed }
+          input: text,
+          model,
+          voice,
+          response_format: responseFormat,
+          instructions: "Read only the supplied script. Sound like a warm, curious solo tech podcast host explaining this to another developer. Use a steady conversational pace, varied emphasis, and brief natural pauses. Continue the same episode without adding any words of your own."
         })
       });
-      logger.info("audio.chunk.responded", { runId, chunkIndex: index, chunkCount: chunks.length, provider: "elevenlabs", status: response.status, contentType: response.headers.get("content-type") });
+      const generationId = response.headers.get("x-generation-id");
       if (!response.ok) {
-        const errorBody = await response.text();
-        let providerMessage = errorBody.slice(0, 500);
-        try {
-          const parsed = JSON.parse(errorBody) as { detail?: { status?: string; message?: string } };
-          providerMessage = parsed.detail?.message || parsed.detail?.status || providerMessage;
-        } catch {
-          // Preserve the HTTP error even if the provider sends a non-JSON response.
-        }
-        logger.error("audio.provider-failed", { runId, chunkIndex: index, chunkCount: chunks.length, provider: "elevenlabs", status: response.status, model, providerMessage });
-        throw new Error(`ElevenLabs failed on chunk ${index + 1}/${chunks.length} (${response.status}): ${providerMessage}`);
+        await response.body?.cancel();
+        logger.error("audio.provider-failed", { runId, chunkIndex: index, provider: "openrouter", status: response.status, model, generationId });
+        throw new Error(`OpenRouter speech failed on chunk ${index + 1}/${chunks.length} (HTTP ${response.status}).`);
       }
-      const chunkPath = path.join(temporaryDir, `chunk-${String(index).padStart(3, "0")}.mp3`);
+
       const audio = Buffer.from(await response.arrayBuffer());
-      await writeFile(chunkPath, audio);
+      if (!audio.length || /json|text\//i.test(response.headers.get("content-type") ?? "")) {
+        throw new Error(`OpenRouter returned invalid audio on chunk ${index + 1}/${chunks.length}.`);
+      }
+      const inputPath = path.join(temporaryDir, `input-${index}.${responseFormat}`);
+      const chunkPath = path.join(temporaryDir, `chunk-${index}.wav`);
+      await writeFile(inputPath, audio);
+      await execFileAsync(ffmpegPath, ["-v", "error", "-y", "-i", inputPath, "-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le", chunkPath]);
       chunkPaths.push(chunkPath);
-      logger.info("audio.chunk.saved", { runId, chunkIndex: index, chunkCount: chunks.length, bytes: audio.byteLength });
+      logger.info("audio.chunk.saved", { runId, chunkIndex: index, chunkCount: chunks.length, bytes: audio.byteLength, generationId });
     }
     const concatList = path.join(temporaryDir, "concat.txt");
-    const ffmpegPath = process.env.FFMPEG_PATH ?? "ffmpeg";
     const concatEntries = chunkPaths.map((chunkPath) => `file '${chunkPath.replaceAll("'", "'\\''")}'`);
     if (chunkGapSeconds > 0 && chunkPaths.length > 1) {
-      const silencePath = path.join(temporaryDir, "chunk-gap.mp3");
-      await execFileAsync(ffmpegPath, ["-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", String(chunkGapSeconds), "-q:a", "9", silencePath]);
+      const silencePath = path.join(temporaryDir, "chunk-gap.wav");
+      await execFileAsync(ffmpegPath, ["-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", String(chunkGapSeconds), "-c:a", "pcm_s16le", silencePath]);
       const silenceEntry = `file '${silencePath.replaceAll("'", "'\\''")}'`;
       const entriesWithGaps: string[] = [];
       for (const [index, entry] of concatEntries.entries()) {
@@ -477,26 +492,6 @@ async function generateAudio(runId: string, folderName: string, script: PodcastS
   } finally {
     await rm(temporaryDir, { recursive: true, force: true });
   }
-}
-
-const speechModelLimits: Record<string, number> = {
-  eleven_v3: 5000,
-  eleven_multilingual_v1: 10000,
-  eleven_multilingual_v2: 10000,
-  eleven_flash_v2: 30000,
-  eleven_flash_v2_5: 40000
-};
-
-export function selectElevenLabsModel(configuredModel: string | undefined, narrationCharacters: number): string {
-  const requestedModel = configuredModel ?? "eleven_multilingual_v2";
-  const requestedLimit = speechModelLimits[requestedModel];
-  if (requestedLimit && narrationCharacters > requestedLimit) {
-    if (configuredModel) {
-      throw new Error(`ElevenLabs model ${requestedModel} supports ${requestedLimit} characters, but this script has ${narrationCharacters}. Set ELEVENLABS_MODEL=eleven_flash_v2_5 or shorten the script.`);
-    }
-    return "eleven_flash_v2_5";
-  }
-  return requestedModel;
 }
 
 function extractCoverKeywords(script: PodcastScript): string {
@@ -542,20 +537,29 @@ async function generateCover(runId: string, folderName: string, script: PodcastS
     logger.info("cover.saved", { runId, filePath, source: configuredCoverArtPath, style: "provided" });
     return filePath;
   }
-  if (!openai) throw new Error("OPENAI_API_KEY is required to generate cover art");
-  const model = process.env.OPENAI_IMAGE_MODEL ?? "gpt-image-2.5-flare";
+  const apiKey = await openRouterApiKey();
+  const model = process.env.OPENROUTER_IMAGE_MODEL?.trim() || "openai/gpt-image-2.5-flare";
   const keywords = extractCoverKeywords(script);
   logger.info("cover.requested", { runId, model, keywords });
   const basePrompt = `Square podcast cover art for this episode: ${script.title}. Episode summary: ${script.description}. Main topics: ${(script.mainTopics ?? []).join(", ")}. Supporting keywords: ${keywords}. Choose a distinctive visual metaphor specific to this episode's main stories. Stylized architectural illustration, mid-century editorial aesthetic, cinematic golden-hour lighting, semi-realistic digital painting. Evoke interconnected web platforms, software systems, and ideas through an elegant architectural scene. No words, letters, logos, or brand marks.`;
-  const result = await openai.images.generate({
-    model,
-    prompt: `${basePrompt} Generate the clean base artwork first; a separate post-processing pass will apply the final ASCII Magic-inspired dots treatment, so do not render a dot pattern yourself. Keep broad tonal shapes and architectural silhouettes clear enough to remain legible through that treatment.`,
-    size: "1024x1024",
-    output_format: "png"
+  const response = await fetch(`${openRouterBaseUrl}/images`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+    signal: AbortSignal.timeout(180_000),
+    body: JSON.stringify({
+      model,
+      prompt: `${basePrompt} Generate the clean base artwork first; a separate post-processing pass will apply the final ASCII Magic-inspired dots treatment, so do not render a dot pattern yourself. Keep broad tonal shapes and architectural silhouettes clear enough to remain legible through that treatment.`
+    })
   });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`OpenRouter cover generation failed (HTTP ${response.status}).`);
+  }
+  const result = await response.json() as { data?: Array<{ b64_json?: string }> };
   const encoded = result.data?.[0]?.b64_json;
-  if (!encoded) throw new Error("OpenAI returned no cover image");
-  const styled = await applyDotsStyle(Buffer.from(encoded, "base64"));
+  if (!encoded) throw new Error("OpenRouter returned no cover image.");
+  const square = await sharp(Buffer.from(encoded, "base64")).resize(1024, 1024).png().toBuffer();
+  const styled = await applyDotsStyle(square);
   await writeFile(filePath, styled);
   logger.info("cover.saved", { runId, filePath, model, style: "dots" });
   return filePath;
